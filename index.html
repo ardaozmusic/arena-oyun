@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Mechanical Gladiators — Arena v2.3</title>
+<style>
+:root{--panel:rgba(16,20,28,.92);--border:rgba(255,255,255,.14);--accent:#ff6b2c}
+*{box-sizing:border-box;user-select:none}
+html,body{margin:0;height:100%;overflow:hidden;background:#0c0f14;color:#eef2f7;font:14px system-ui,sans-serif}
+canvas{display:block}
+#status,#garage,#end{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:16px}
+#status{z-index:30;background:#0c0f14}
+#garage{z-index:20;background:rgba(8,11,16,.7)}
+#end{z-index:18;display:none}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:20px;width:min(720px,100%);max-height:92vh;overflow:auto}
+#end .card{width:300px;text-align:center}
+#slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+select{width:100%;padding:8px;background:#141923;color:inherit;border:1px solid var(--border);border-radius:8px}
+button{margin:8px 6px 0 0;padding:10px 16px;border-radius:10px;border:1px solid var(--border);background:#1d2432;color:inherit;font-weight:600;cursor:pointer}
+button.primary{background:var(--accent)}
+#hud{position:fixed;top:12px;left:12px;right:12px;display:none;justify-content:space-between;gap:12px;pointer-events:none}
+.box{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:8px 10px}
+progress{display:block;width:min(260px,34vw);accent-color:var(--accent)}
+#pad{position:fixed;left:12px;right:12px;bottom:12px;z-index:15;display:none;justify-content:space-between}
+#pad button{width:56px;height:52px;padding:0;margin:2px;touch-action:none}
+@media (pointer:fine){#pad{visibility:hidden}}
+</style>
+</head>
+<body>
+<div id="status">Fizik motoru yükleniyor…</div>
+<div id="hud">
+ <div class="box">SEN <span id="hp-player-txt"></span><progress id="hp-player"></progress></div>
+ <div class="box" id="mode-txt"></div>
+ <div class="box">RAKİP <span id="hp-enemy-txt"></span><progress id="hp-enemy"></progress></div>
+</div>
+<div id="garage"><div class="card">
+ <h2>Mechanical Gladiators — Garaj</h2>
+ <div id="slots"></div>
+ <button id="train">Kukla Antrenmanı</button><button id="fight" class="primary">1v1 Dövüş Başlat</button>
+ <p>WASD sürüş · Shift boost · Space ateş · R düzelt · Esc garaj</p>
+</div></div>
+<div id="end"><div class="card"><h2 id="result"></h2><button id="again" class="primary">Yeniden Başlat</button><button id="back">Garaj</button></div></div>
+<div id="pad">
+ <div><button data-key="KeyA">A</button><button data-key="KeyD">D</button><button data-key="KeyR">R</button></div>
+ <div><button data-key="ShiftLeft">BOOST</button><button data-key="Space">ATEŞ</button><button data-key="KeyS">S</button><button data-key="KeyW">W</button></div>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","@dimforge/rapier3d-compat":"https://esm.sh/@dimforge/rapier3d-compat@0.11.2"}}
+</script>
+<script type="module">
+import * as THREE from "three";
+import RAPIER from "@dimforge/rapier3

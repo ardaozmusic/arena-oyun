@@ -10,8 +10,8 @@
 html,body{margin:0;height:100%;overflow:hidden;background:#0c0f14;color:#eef2f7;font:14px system-ui,sans-serif}
 canvas{display:block}
 #status,#garage,#end{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:16px}
-#status{z-index:30;background:#0c0f14}
-#garage{z-index:20;background:rgba(8,11,16,.7)}
+#status{z-index:30;background:#0c0f14;flex-direction:column;gap:12px;text-align:center}
+#garage{z-index:20;background:rgba(8,11,16,.7);display:none}
 #end{z-index:18;display:none}
 .card{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:20px;width:min(720px,100%);max-height:92vh;overflow:auto}
 #end .card{width:300px;text-align:center}
@@ -28,7 +28,10 @@ progress{display:block;width:min(260px,34vw);accent-color:var(--accent)}
 </style>
 </head>
 <body>
-<div id="status">Fizik motoru yükleniyor…</div>
+<div id="status">
+  <div id="status-msg">Fizik motoru yükleniyor…</div>
+  <button id="retry" style="display:none">Yeniden Dene</button>
+</div>
 <div id="hud">
  <div class="box">SEN <span id="hp-player-txt"></span><progress id="hp-player"></progress></div>
  <div class="box" id="mode-txt"></div>
@@ -46,8 +49,367 @@ progress{display:block;width:min(260px,34vw);accent-color:var(--accent)}
  <div><button data-key="ShiftLeft">BOOST</button><button data-key="Space">ATEŞ</button><button data-key="KeyS">S</button><button data-key="KeyW">W</button></div>
 </div>
 <script type="importmap">
-{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","@dimforge/rapier3d-compat":"https://esm.sh/@dimforge/rapier3d-compat@0.11.2"}}
+{"imports":{"three":"https://esm.sh/three@0.160.0","@dimforge/rapier3d-compat":"https://esm.sh/@dimforge/rapier3d-compat@0.11.2"}}
 </script>
 <script type="module">
-import * as THREE from "three";
-import RAPIER from "@dimforge/rapier3
+const $ = (id) => document.getElementById(id);
+const statusMsg = $("status-msg");
+const retryBtn = $("retry");
+retryBtn.onclick = () => location.reload();
+
+const timer = setTimeout(() => {
+  statusMsg.textContent = "Yükleme uzun sürdü (CDN veya WASM engeli olabilir). Konsolu (F12) kontrol et.";
+  retryBtn.style.display = "inline-block";
+}, 12000);
+
+try {
+  const [{ default: RAPIER }, THREE] = await Promise.all([
+    import("@dimforge/rapier3d-compat"),
+    import("three")
+  ]);
+
+  await RAPIER.init();
+  clearTimeout(timer);
+
+  const FIXED_DT = 1 / 60;
+  const PARTS = {
+    chassis: [{ name: "Hafif Şasi", hp: 90, mass: 1, scale: [1.6, .65, 2.5] }, { name: "Ağır Şasi", hp: 150, mass: 1.5, scale: [2, .8, 2.9] }],
+    engine: [{ name: "Turbo Motor", speed: 24, boost: 1.4, accel: 20 }, { name: "Tork Blok", speed: 18, boost: 1.3, accel: 15 }],
+    wheel: [{ name: "Dişli Teker", grip: 1.15, radius: .52 }, { name: "Geniş Palet", grip: 1.35, radius: .6 }],
+    armor: [{ name: "Çelik Plaka", def: .2, color: 0x7c8b9e }, { name: "Reaktif Zırh", def: .35, color: 0x4f7cac }],
+    weapon: [{ name: "Otomatik Top", dmg: 8, cd: .28, speed: 46 }, { name: "Ağır Darbe", dmg: 18, cd: .65, speed: 62 }],
+    element: [{ name: "Termal", color: 0xff6b2c, dot: 4 }, { name: "Voltaj", color: 0x38bdf8, dot: 2 }]
+  };
+  const LABELS = { chassis: "Şasi", engine: "Motor", wheel: "Tekerlek", armor: "Zırh", weapon: "Silah", element: "Element" };
+  const loadout = { chassis: 0, engine: 0, wheel: 0, armor: 0, weapon: 0, element: 0 };
+
+  RAPIER.RigidBody.prototype.velocityAtPoint ??= function (p) {
+    const v = this.linvel(), w = this.angvel(), c = this.translation();
+    const x = p.x - c.x, y = p.y - c.y, z = p.z - c.z;
+    return { x: v.x + w.y * z - w.z * y, y: v.y + w.z * x - w.x * z, z: v.z + w.x * y - w.y * x };
+  };
+  const world = new RAPIER.World({ x: 0, y: -18, z: 0 });
+  world.timestep = FIXED_DT;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0c0f14);
+  const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, .1, 220);
+  const renderer = globalThis.STUB_RENDERER || new THREE.WebGLRenderer({ antialias: true });
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.prepend(renderer.domElement);
+  scene.add(new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 1.6));
+  const sun = new THREE.DirectionalLight(0xffffff, 1.8);
+  sun.position.set(18, 28, 14);
+  scene.add(sun);
+
+  function box(size, color, pos, parent = scene) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(...size), new THREE.MeshStandardMaterial({ color, roughness: .55, metalness: .35 }));
+    m.position.set(...pos);
+    parent.add(m);
+    return m;
+  }
+  function fixedBox(size, pos, color) {
+    box(size, color, pos);
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(...pos));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(size[0] / 2, size[1] / 2, size[2] / 2), body);
+  }
+  fixedBox([56, 1, 56], [0, -.5, 0], 0x1b2230);
+  for (const s of [-28, 28]) { fixedBox([56, 4, 1.2], [0, 2, s], 0x263144); fixedBox([1.2, 4, 56], [s, 2, 0], 0x263144); }
+  scene.add(new THREE.GridHelper(55, 28, 0x334155, 0x273449));
+
+  let mode = "garage", lastMode = "fight", fighters = [], projectiles = [], debris = [];
+  const keys = new Set();
+
+  const quatOf = (body) => { const q = body.rotation(); return new THREE.Quaternion(q.x, q.y, q.z, q.w); };
+  const forwardOf = (body) => new THREE.Vector3(0, 0, -1).applyQuaternion(quatOf(body));
+
+  function createFighter(cfg, z, yaw) {
+    const s = {};
+    for (const k in PARTS) s[k[0] === "w" ? (k === "wheel" ? "w" : "wp") : k[0] === "e" ? (k === "engine" ? "e" : "el") : k[0]] = PARTS[k][cfg[k]];
+    const [sx, sy, sz] = s.c.scale;
+    const group = new THREE.Group();
+    const hull = box([sx, sy, sz], s.a.color, [0, 0, 0], group);
+    const plates = [-1, 1].map((i) => box([.12, sy * .8, sz * .85], 0xaab4c2, [i * (sx / 2 + .07), 0, 0], group));
+    box([.9, .45, 1.1], s.el.color, [0, sy * .8, .2], group);
+    box([.25, .25, 1.4], 0x222831, [0, sy * .8, -.8], group);
+    scene.add(group);
+
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(0, 1.6, z)
+      .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) })
+      .setLinearDamping(.15).setAngularDamping(1.2).setCanSleep(false));
+    const collider = world.createCollider(RAPIER.ColliderDesc.cuboid(sx / 2, sy / 2, sz / 2).setDensity(s.c.mass).setFriction(.5), body);
+
+    const geo = new THREE.CylinderGeometry(s.w.radius, s.w.radius, .35, 16);
+    geo.rotateZ(Math.PI / 2);
+    const wheelMeshes = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([x, fz]) => {
+      const localPos = new THREE.Vector3(x * (sx / 2 + .3), -sy * .25, fz * sz * .36);
+      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x0a0a0a }));
+      box([.38, s.w.radius * 1.3, .12], 0x9aa7b8, [0, 0, 0], mesh);
+      mesh.position.copy(localPos);
+      group.add(mesh);
+      return { mesh, localPos, radius: s.w.radius, restLen: .45, spin: 0, isFront: fz < 0, detached: false };
+    });
+
+    const maxHp = Math.round(s.c.hp * (1 + s.a.def));
+    return { stats: s, body, collider, group, hull, plates, wheelMeshes, hp: maxHp, maxHp, cd: 0, flipCd: 0, burn: 0, burnDps: 0 };
+  }
+
+  function applyWheelSuspension(fighter, dt, drive, turn, boost) {
+    const body = fighter.body;
+    const quat = quatOf(body);
+    const t = body.translation();
+    const origin = new THREE.Vector3(t.x, t.y, t.z);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    const down = up.clone().negate();
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
+    const mass = body.mass();
+    const wheels = fighter.wheelMeshes;
+    const maxSpeed = fighter.stats.e.speed * boost;
+    const accel = (fighter.stats.e.accel ?? 14) * boost;
+
+    for (const w of wheels) {
+      if (w.detached) continue;
+      const anchor = w.localPos.clone().applyQuaternion(quat).add(origin);
+      const maxLen = w.restLen + w.radius;
+      const ray = new RAPIER.Ray(anchor, down);
+      const hit = world.castRay(ray, maxLen, true, undefined, undefined, undefined, body);
+      const steer = w.isFront ? turn * .42 : 0;
+
+      if (!hit) {
+        w.mesh.position.lerp(w.localPos, .2);
+        w.mesh.rotation.set(w.spin, steer, 0, "YXZ");
+        continue;
+      }
+
+      const dist = hit.toi ?? hit.timeOfImpact;
+      const length = Math.max(0, dist - w.radius);
+      const p = body.velocityAtPoint(anchor);
+      const vel = new THREE.Vector3(p.x, p.y, p.z);
+
+      const quarter = mass / wheels.length;
+      const k = (quarter * 18) / (w.restLen * .5);
+      const c = 2 * .7 * Math.sqrt(k * quarter);
+      const spring = k * (w.restLen - length) - c * vel.dot(up);
+      const load = THREE.MathUtils.clamp(spring, 0, quarter * 60);
+      body.applyImpulseAtPoint(up.clone().multiplyScalar(load * dt), anchor, true);
+
+      const dir = forward.clone().applyAxisAngle(up, steer);
+      const side = new THREE.Vector3().crossVectors(dir, up).normalize();
+      const speed = vel.dot(dir);
+
+      const want = drive * maxSpeed;
+      const limit = (drive ? accel : 6) * dt;
+      const dv = THREE.MathUtils.clamp(want - speed, -limit, limit);
+      const slip = vel.dot(side) * Math.min(1, dt * 8 * fighter.stats.w.grip);
+
+      const impulse = dir.clone().multiplyScalar(dv * quarter).addScaledVector(side, -slip * quarter);
+      body.applyImpulseAtPoint(impulse, anchor, true);
+
+      w.spin -= (speed * dt) / w.radius;
+      w.mesh.position.set(w.localPos.x, w.localPos.y - length, w.localPos.z);
+      w.mesh.rotation.set(w.spin, steer, 0, "YXZ");
+    }
+  }
+
+  function spawnDebris(at, color) {
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+      .setTranslation(at.x, at.y + 1.4, at.z)
+      .setLinvel((Math.random() - .5) * 10, 6 + Math.random() * 4, (Math.random() - .5) * 10)
+      .setAngvel({ x: 4, y: 3, z: 2 }));
+    world.createCollider(RAPIER.ColliderDesc.cuboid(.25, .12, .35), body);
+    debris.push({ body, mesh: box([.5, .24, .7], color, [at.x, at.y + 1.4, at.z]), ttl: 4.5 });
+  }
+
+  function damage(f, amount) {
+    f.hp = Math.max(0, f.hp - amount);
+    const at = f.body.translation();
+    if (f.hp < f.maxHp * .55 && f.plates.length) {
+      for (const p of f.plates) { f.group.remove(p); spawnDebris(at, 0xaab4c2); }
+      f.plates = [];
+    }
+    const lost = f.wheelMeshes.filter((w) => w.detached).length;
+    const due = f.hp < f.maxHp * .15 ? 2 : f.hp < f.maxHp * .3 ? 1 : 0;
+    if (lost < due) {
+      const w = f.wheelMeshes.find((m) => !m.detached);
+      if (w) { w.detached = true; w.mesh.visible = false; spawnDebris(at, 0x111111); }
+    }
+  }
+
+  function fire(f) {
+    if (f.cd > 0) return;
+    f.cd = f.stats.wp.cd;
+    const t = f.body.translation();
+    const dir = forwardOf(f.body);
+    const pos = new THREE.Vector3(t.x, t.y + .4, t.z).addScaledVector(dir, f.stats.c.scale[2] / 2 + .4);
+    const mesh = new THREE.Mesh(new THREE.SphereGeometry(.22, 8, 8), new THREE.MeshBasicMaterial({ color: f.stats.el.color }));
+    mesh.position.copy(pos);
+    scene.add(mesh);
+    projectiles.push({ owner: f, mesh, dir, ttl: 1.4 });
+  }
+
+  function stepProjectiles() {
+    for (let i = projectiles.length - 1; i >= 0; i--) {
+      const p = projectiles[i];
+      const travel = p.owner.stats.wp.speed * FIXED_DT;
+      const hit = world.castRay(new RAPIER.Ray(p.mesh.position, p.dir), travel, true, undefined, undefined, undefined, p.owner.body);
+      p.mesh.position.addScaledVector(p.dir, travel);
+      p.ttl -= FIXED_DT;
+      if (hit) {
+        const target = fighters.find((f) => f !== p.owner && f.collider.handle === hit.collider.handle);
+        if (target) {
+          damage(target, p.owner.stats.wp.dmg);
+          target.burn = 1.5;
+          target.burnDps = p.owner.stats.el.dot;
+          target.body.applyImpulse(p.dir.clone().multiplyScalar(target.body.mass() * p.owner.stats.wp.dmg * .12), true);
+        }
+      }
+      if (hit || p.ttl <= 0) { scene.remove(p.mesh); projectiles.splice(i, 1); }
+    }
+  }
+
+  function clearMatch() {
+    for (const f of fighters) { scene.remove(f.group); world.removeRigidBody(f.body); }
+    for (const p of projectiles) scene.remove(p.mesh);
+    for (const d of debris) { scene.remove(d.mesh); world.removeRigidBody(d.body); }
+    fighters = []; projectiles = []; debris = [];
+    keys.clear();
+  }
+  function show(garage, hud, end) {
+    $("garage").style.display = garage ? "flex" : "none";
+    $("hud").style.display = hud ? "flex" : "none";
+    $("pad").style.display = hud && !end ? "flex" : "none";
+    $("end").style.display = end ? "flex" : "none";
+  }
+  function startMatch(next) {
+    clearMatch();
+    mode = lastMode = next;
+    const enemy = next === "train" ? { chassis: 1, engine: 1, wheel: 1, armor: 0, weapon: 0, element: 1 } : { chassis: 0, engine: 1, wheel: 0, armor: 1, weapon: 1, element: 0 };
+    fighters = [createFighter(loadout, 11, 0), createFighter(enemy, -11, Math.PI)];
+    $("mode-txt").textContent = next === "train" ? "KUKLA ANTRENMANI" : "1V1 DÖVÜŞ";
+    document.activeElement?.blur?.();
+    show(false, true, false);
+  }
+  function openGarage() { clearMatch(); mode = "garage"; show(true, false, false); }
+
+  function selfRight(f) {
+    if (f.flipCd > 0) return;
+    f.flipCd = 1.5;
+    const t = f.body.translation(), d = forwardOf(f.body), yaw = Math.atan2(-d.x, -d.z);
+    f.body.setTranslation({ x: t.x, y: t.y + 1.8, z: t.z }, true);
+    f.body.setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, true);
+    f.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    f.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  function enemyInput(enemy, player) {
+    if (mode === "train") return { drive: .25, turn: .5, shoot: false };
+    const a = enemy.body.translation(), b = player.body.translation(), d = forwardOf(enemy.body);
+    const dist = Math.hypot(b.x - a.x, b.z - a.z);
+    let diff = Math.atan2(-(b.x - a.x), -(b.z - a.z)) - Math.atan2(-d.x, -d.z);
+    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    if (new THREE.Vector3(0, 1, 0).applyQuaternion(quatOf(enemy.body)).y < .4) selfRight(enemy);
+    const drive = dist > 12 ? .7 : dist < 7 ? -.5 : .25;
+    return { drive, turn: THREE.MathUtils.clamp(diff * 2, -1, 1) * (drive < 0 ? -1 : 1), shoot: Math.abs(diff) < .2 && dist < 34 };
+  }
+
+  function fixedStep() {
+    const [player, enemy] = fighters;
+    const axis = (a, b) => (keys.has(a) ? 1 : 0) - (keys.has(b) ? 1 : 0);
+    const boost = keys.has("ShiftLeft") || keys.has("ShiftRight") ? player.stats.e.boost : 1;
+    const ai = enemyInput(enemy, player);
+    applyWheelSuspension(player, FIXED_DT, axis("KeyW", "KeyS"), axis("KeyA", "KeyD"), boost);
+    applyWheelSuspension(enemy, FIXED_DT, ai.drive, ai.turn, 1);
+    world.step();
+    for (const f of fighters) { f.cd = Math.max(0, f.cd - FIXED_DT); f.flipCd = Math.max(0, f.flipCd - FIXED_DT); }
+    if (keys.has("KeyR")) selfRight(player);
+    if (keys.has("Space")) fire(player);
+    if (ai.shoot) fire(enemy);
+    stepProjectiles();
+    for (const f of fighters) if (f.burn > 0) { f.burn -= FIXED_DT; damage(f, f.burnDps * FIXED_DT); }
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const d = debris[i];
+      d.ttl -= FIXED_DT;
+      if (d.ttl <= 0) { scene.remove(d.mesh); world.removeRigidBody(d.body); debris.splice(i, 1); }
+    }
+    if (player.hp <= 0 || enemy.hp <= 0) {
+      mode = "end";
+      $("result").textContent = player.hp <= 0 ? "YENİLDİN" : "KAZANDIN";
+      show(false, true, true);
+    }
+  }
+
+  function sync() {
+    for (const f of [...fighters, ...debris]) {
+      const o = f.group || f.mesh;
+      o.position.copy(f.body.translation());
+      o.quaternion.copy(quatOf(f.body));
+    }
+    fighters.forEach((f, i) => {
+      const id = i ? "hp-enemy" : "hp-player";
+      $(id).max = f.maxHp;
+      $(id).value = f.hp;
+      $(id + "-txt").textContent = Math.ceil(f.hp);
+    });
+    if (fighters.length) {
+      const p = fighters[0].group.position, d = forwardOf(fighters[0].body);
+      d.y = 0; d.normalize();
+      camera.position.lerp(new THREE.Vector3(p.x - d.x * 12, p.y + 8, p.z - d.z * 12), .08);
+      camera.lookAt(p.x, p.y + 1, p.z);
+    } else {
+      camera.position.set(0, 18, 30);
+      camera.lookAt(0, 0, 0);
+    }
+  }
+
+  for (const key in PARTS) {
+    const label = document.createElement("label");
+    label.textContent = LABELS[key];
+    const select = document.createElement("select");
+    PARTS[key].forEach((p, i) => select.add(new Option(p.name, i)));
+    select.onchange = () => { loadout[key] = +select.value; };
+    label.append(select);
+    $("slots").append(label);
+  }
+  addEventListener("keydown", (e) => {
+    if (e.code === "Escape" && mode !== "garage") return openGarage();
+    if (mode !== "garage" && mode !== "end") { keys.add(e.code); e.preventDefault(); }
+  });
+  addEventListener("keyup", (e) => keys.delete(e.code));
+  addEventListener("blur", () => keys.clear());
+  addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+  document.querySelectorAll("#pad button").forEach((b) => {
+    b.onpointerdown = () => keys.add(b.dataset.key);
+    b.onpointerup = b.onpointercancel = b.onpointerleave = () => keys.delete(b.dataset.key);
+  });
+  $("train").onclick = () => startMatch("train");
+  $("fight").onclick = () => startMatch("fight");
+  $("again").onclick = () => startMatch(lastMode);
+  $("back").onclick = openGarage;
+
+  $("status").style.display = "none";
+  $("garage").style.display = "flex";
+
+  let last = 0, acc = 0;
+  function loop(now = 0) {
+    requestAnimationFrame(loop);
+    acc += Math.min(.1, (now - last) / 1000);
+    last = now;
+    while (acc >= FIXED_DT) {
+      acc -= FIXED_DT;
+      if (mode === "train" || mode === "fight") fixedStep();
+    }
+    sync();
+    renderer.render(scene, camera);
+  }
+  loop();
+  globalThis.DBG = { startMatch, fixedStep, sync, keys, get f() { return fighters; }, get mode() { return mode; } };
+} catch (err) {
+  clearTimeout(timer);
+  console.error(err);
+  statusMsg.textContent = "Yükleme hatası: " + (err?.message || err);
+  retryBtn.style.display = "inline-block";
+}
+</script>
+</body>
+</html>
